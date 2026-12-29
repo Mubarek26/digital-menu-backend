@@ -9,36 +9,36 @@ const authController = require("../controllers/authController");
 // router.use(authController.restrictTo("admin","manager"));
 router
   .route("/getByRestaurant")
-  .get(authController.protect,menuController.getAllMenuItemsByRestaurant); // Get all menu items for a specific restaurant
+  .get(authController.protect, menuController.getAllMenuItemsByRestaurant); // Get all menu items for a specific restaurant
 
 router
   .route("/")
-  .get(authController.protect, menuController.getAllMenuItems) // Get all menu items
+  .get(menuController.getAllMenuItems) // Get all menu items
   .post(
     authController.protect,
-    authController.restrictTo("superadmin", "Manager",'Owner'),
+    authController.restrictTo("superadmin", "Manager", 'Owner'),
     uploadImage,
     menuController.createMenuItem
   ); // Create a new menu item
 
- 
-  
+
+
 router
   .route("/:id")
   .get(authController.protect, menuController.getMenuItem) // Get a specific menu item by ID
   .patch(
     authController.protect,
-    authController.restrictTo("Admin", "Manager",'Owner'),
+    authController.restrictTo("Admin", "Manager", 'Owner'),
     uploadImage,
     menuController.updateMenuItem
   ) // Update a menu item by ID
   .delete(
     authController.protect,
-    authController.restrictTo("Admin", "Manager",'Owner'),
+    authController.restrictTo("Admin", "Manager", 'Owner'),
     menuController.deleteMenuItem
   ); // Delete a menu item by ID
 
-   router
+router
   .route("/getrestaurantMenu/:restaurantId")
   .get(authController.protect, menuController.getMenuItemsByRestaurantId); // Get menu items by restaurant ID
 
