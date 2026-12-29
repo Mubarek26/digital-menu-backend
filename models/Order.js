@@ -2,7 +2,6 @@ const mongoose = require("mongoose");
 const { stripLow } = require("validator");
 
 const orderSchema = new mongoose.Schema({
-  orderId: String,
   tableNumber: {
     type: String,
     // required: true, // you can remove this if not using table numbers
@@ -31,7 +30,7 @@ const orderSchema = new mongoose.Schema({
 
   status: {
     type: String,
-    enum: ["pending", "preparing", "ready", "completed","accepted", "cancelled"],
+    enum: ["pending", "preparing", "ready", "in transit", "completed", "accepted", "cancelled"],
     default: "pending",
   },
   phoneNumber: {

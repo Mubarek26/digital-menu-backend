@@ -1,40 +1,52 @@
 // utils/dispatcher.js
-
-
-
-
 const cron = require("node-cron");
-const User = require('../models/UserModel');
+const User = require("../models/UserModel");
 const Order = require("../models/Order");
-
-// console.log('[dispatcher] loading...');
-
 
 const ROLE_MAP = {
   "Dine-In": "Waiter",
-  "Takeaway": "Waiter",
-  "Delivery": "Delivery",
+  Takeaway: "Waiter",
+  Delivery: "Delivery",
 };
 
+const RESTAURANT_TIMEOUT_MS = 5 * 60 * 1000;
+const ASSIGNMENT_TIMEOUT_MS = 60 * 1000;
 
-const TEN_MINUTES_IN_MS = 5 * 60 * 1000;
+// Module-scoped socket.io instance (set when dispatcher() starts)
+let io = null;
 
 // GLOBAL state shared across the entire backend
 const orderTimers = new Map();
-
 const orderTries = new Map();
+
+// Build a non-PII summary for broadcast events (no phone, address, or GPS)
+function buildPublicOrderSummary(order) {
+  return {
+    _id: order._id,
+    orderId: order.orderId,
+    orderType: order.orderType,
+    restaurantId: order.restaurantId,
+    status: order.status,
+    deliveryFee: order.deliveryFee ?? 0,
+    deliveryDistanceKm: order.deliveryDistanceKm ?? null,
+    createdAt: order.createdAt,
+  };
+}
 
 // ---------------------------------------------------------------------
 // SAFE TIMER SET
 // ---------------------------------------------------------------------
 function setSafeTimeout(orderId, employeeId) {
-
-  if (orderTimers.has(String(orderId))) {
-    clearTimeout(orderTimers.get(String(orderId)));
+  const key = String(orderId);
+  if (orderTimers.has(key)) {
+    clearTimeout(orderTimers.get(key));
   }
 
-  const t = setTimeout(() => handleAssignmentTimeout(orderId, employeeId), 60 * 1000);
-  orderTimers.set(String(orderId), t);
+  const t = setTimeout(
+    () => handleAssignmentTimeout(orderId, employeeId),
+    ASSIGNMENT_TIMEOUT_MS
+  );
+  orderTimers.set(key, t);
 }
 
 // ---------------------------------------------------------------------
@@ -48,18 +60,16 @@ async function assignEmployee(order, employee) {
   employee.last_assigned_at = new Date();
   await employee.save({ validateBeforeSave: false });
 
-
-  const tried = orderTries.get(String(order._id)) || new Set();
+  const key = String(order._id);
+  const tried = orderTries.get(key) || new Set();
   tried.add(String(employee._id));
-  orderTries.set(String(order._id), tried);
+  orderTries.set(key, tried);
 
   const fresh = await Order.findById(order._id).lean();
 
-  // console.log(`[dispatcher] → assigned order ${order._id} to ${employee._id}`);
-
-
-  io.to(String(employee._id)).emit('order_assigned', { order: fresh });
-
+  if (io) {
+    io.to(String(employee._id)).emit("order_assigned", { order: fresh });
+  }
 
   setSafeTimeout(order._id, employee._id);
 }
@@ -72,108 +82,111 @@ async function handleAssignmentTimeout(orderId, employeeId) {
     const order = await Order.findById(orderId);
     if (!order) return;
 
-
-    if (order.status !== 'pending' || String(order.assignedEmployeeId) !== String(employeeId)) {
+    if (
+      order.status !== "pending" ||
+      String(order.assignedEmployeeId) !== String(employeeId)
+    ) {
       return;
     }
-
-    // console.log(`[dispatcher] Employee ${employeeId} missed timeout on order ${orderId}`);
 
     order.assignedEmployeeId = null;
     await order.save();
 
-    orderTimers.delete(String(order._id));
+    const key = String(order._id);
+    orderTimers.delete(key);
 
-    const tried = orderTries.get(String(order._id)) || new Set();
+    const tried = orderTries.get(key) || new Set();
 
-
-
-    let nextEmployee = await User.findOne({
+    const nextEmployee = await User.findOne({
       role: ROLE_MAP[order.orderType],
-      status: 'available',
+      status: "available",
       active: true,
-      _id: { $nin: [...tried] }
+      _id: { $nin: [...tried] },
     }).sort({ last_assigned_at: 1 });
 
-
-
     if (!nextEmployee) {
-      // console.log(`[dispatcher] No available employees for ${orderId}. Broadcasting...`);
+      if (io) {
+        const room = order.restaurantId
+          ? `restaurant_${String(order.restaurantId)}`
+          : null;
+        if (room) {
+          io.to(room).emit("order_available", { orderId, order });
+        }
+        io.to("admins").emit("order_available", { orderId, order });
 
-      const room = order.restaurantId ? `restaurant_${String(order.restaurantId)}` : null;
-      if (room) io.to(room).emit('order_available', { orderId, order });
+        // Broadcast only a redacted summary so customer PII (phone, address,
+        // coordinates) is never leaked to every connected socket.
+        io.emit("order_available_global", {
+          orderId,
+          message: "An order is available for pickup",
+          summary: buildPublicOrderSummary(order),
+        });
+      }
 
-      io.emit('order_available_global', { orderId, order });
-
-
-
-      orderTries.delete(String(order._id));
+      orderTries.delete(key);
       return;
     }
 
-
-
     await assignEmployee(order, nextEmployee);
-
   } catch (err) {
-    // console.error("[dispatcher] Timeout handler error:", err);
+    console.error("[dispatcher] Timeout handler error:", err.message);
   }
 }
 
 // ---------------------------------------------------------------------
-
-
 // START DISPATCHER (REQUIRES IO)
 // ---------------------------------------------------------------------
 function dispatcher(ioInstance) {
   io = ioInstance;
 
   cron.schedule("*/30 * * * * *", async () => {
-    // console.log("[dispatcher] checking...");
+    try {
+      const cutoff = new Date(Date.now() - RESTAURANT_TIMEOUT_MS);
+      const staleOrders = await Order.find({
+        status: "pending",
+        restaurantConfirmed: false,
+        createdAt: { $lte: cutoff },
+      });
 
-    const cutoff = new Date(Date.now() - TEN_MINUTES_IN_MS);
-    const staleOrders = await Order.find({
-      status: "pending",
-      restaurantConfirmed: false,
-      createdAt: { $lte: cutoff },
-    });
+      for (const order of staleOrders) {
+        order.status = "cancelled";
+        await order.save({ validateBeforeSave: false });
 
-    for (const order of staleOrders) {
-      order.status = "cancelled";
-      await order.save({ validateBeforeSave: false });
+        const key = String(order._id);
+        orderTries.delete(key);
 
-      orderTries.delete(String(order._id));
-
-      if (orderTimers.has(String(order._id))) {
-        clearTimeout(orderTimers.get(String(order._id)));
-        orderTimers.delete(String(order._id));
+        if (orderTimers.has(key)) {
+          clearTimeout(orderTimers.get(key));
+          orderTimers.delete(key);
+        }
       }
 
-      // console.log(`Cancelled order ${order._id} due to restaurant inactivity`);
-    }
+      const unassigned = await Order.find({
+        status: "pending",
+        assignedEmployeeId: null,
+        restaurantConfirmed: true,
+      });
 
-    const unassigned = await Order.find({
-      status: "pending",
-      assignedEmployeeId: null,
-      restaurantConfirmed: true,
-    });
+      for (const order of unassigned) {
+        const employee = await User.findOne({
+          role: ROLE_MAP[order.orderType],
+          status: "available",
+          active: true,
+        }).sort({ last_assigned_at: 1 });
 
-    for (const order of unassigned) {
-      const employee = await User.findOne({
-        role: ROLE_MAP[order.orderType],
-        status: "available"
-      }).sort({ last_assigned_at: 1 });
-
-      if (employee) {
-        await assignEmployee(order, employee);
+        if (employee) {
+          await assignEmployee(order, employee);
+        }
       }
+    } catch (err) {
+      console.error("[dispatcher] Cron error:", err.message);
     }
   });
 }
 
-// Export correctly
 module.exports = {
   dispatcher,
   orderTimers,
-  orderTries
+  orderTries,
+  buildPublicOrderSummary,
 };
