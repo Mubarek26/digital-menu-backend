@@ -17,6 +17,7 @@ const settingsRoutes = require("./routes/settingsRoutes");
 const analyticsRoutes = require("./routes/analyticsRoute");
 const contactRoutes = require("./routes/contactRoutes");
 const deliveryRoutes = require("./routes/deliveryRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
 
 dotenv.config(); // Load environment variables
 const app = express();
@@ -100,6 +101,7 @@ app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/analytics", analyticsRoutes);
 app.use("/api/v1/contact", contactRoutes);
 app.use("/api/v1/delivery", deliveryRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
 // (restaurant routes already mounted above)
 // console.log('app: mounted /api/v1/settings');
 app.get("/favicon.ico", (req, res) => {

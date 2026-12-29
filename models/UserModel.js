@@ -67,6 +67,16 @@ const userSchema = new mongoose.Schema({
     select: false, // Exclude from queries by default
   },
   last_assigned_at: { type: Date, default: new Date(0) },
+  currentLocation: {
+    type: {
+      type: String,
+      enum: ['Point'],
+    },
+    coordinates: {
+      type: [Number],
+    },
+    updatedAt: { type: Date, default: null },
+  },
 });
 
 userSchema.pre('save', async function (next) {

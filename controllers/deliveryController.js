@@ -1,5 +1,11 @@
 const Order = require("../models/Order");
+const User = require("../models/UserModel");
+const AppError = require("../utils/appError");
 const catchAsync = require("../utils/catchAsync");
+const {
+  countActiveOrders,
+  MAX_ACTIVE_ORDERS_PER_DRIVER,
+} = require("../utils/dispatcher");
 
 const PERIODS = [
   { key: "daily", days: 1 },
@@ -104,5 +110,67 @@ exports.getDeliveryEarnings = catchAsync(async (req, res, next) => {
   res.status(200).json({
     success: true,
     data: reports
+  });
+});
+
+exports.getAvailability = catchAsync(async (req, res) => {
+  const user = await User.findById(req.user._id).select("status");
+  const activeOrders = await countActiveOrders(req.user._id);
+  res.status(200).json({
+    status: "success",
+    data: {
+      status: user?.status || "offline",
+      activeOrders,
+      maxActiveOrders: MAX_ACTIVE_ORDERS_PER_DRIVER,
+    },
+  });
+});
+
+exports.updateAvailability = catchAsync(async (req, res, next) => {
+  const requested = String(req.body?.status || "").trim().toLowerCase();
+  if (!["available", "offline", "busy"].includes(requested)) {
+    return next(
+      new AppError("Status must be one of: available, offline, busy", 400)
+    );
+  }
+
+  const user = await User.findById(req.user._id).select("status active");
+  if (!user || user.active === false) {
+    return next(new AppError("Account not found or inactive", 404));
+  }
+  if (user.status === "suspended") {
+    return next(
+      new AppError("Your account is suspended. Contact an administrator.", 403)
+    );
+  }
+
+  const activeOrders = await countActiveOrders(req.user._id);
+  if (requested === "available" && activeOrders >= MAX_ACTIVE_ORDERS_PER_DRIVER) {
+    return next(
+      new AppError(
+        `Complete your active delivery first (${activeOrders}/${MAX_ACTIVE_ORDERS_PER_DRIVER} active).`,
+        400
+      )
+    );
+  }
+
+  user.status = requested;
+  await user.save({ validateBeforeSave: false });
+
+  const io = req.app.get("io");
+  const payload = {
+    driverId: String(user._id),
+    status: requested,
+    activeOrders,
+    maxActiveOrders: MAX_ACTIVE_ORDERS_PER_DRIVER,
+  };
+  if (io) {
+    io.to(String(user._id)).emit("driver:status_changed", payload);
+    io.to("admins").emit("driver:status_changed", payload);
+  }
+
+  res.status(200).json({
+    status: "success",
+    data: payload,
   });
 });

@@ -17,6 +17,7 @@ router.route("/recent-orders").post(authController.protect, orderController.getR
 
 router.route("/confirmOrder/:orderId").patch(authController.protect, requireStaff, orderController.confirmOrder); // Restaurant confirms the order
 router.route("/update/:id").patch(authController.protect, requireStaff, orderController.updateOrderStatus);
+router.route("/:id/decline").post(authController.protect, requireStaff, orderController.declineAssignedOrder);
 router.route("/getOrder/:id").get(authController.protect, orderController.getOrderById); // Get an order by ID
 
 router
