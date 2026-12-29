@@ -34,9 +34,18 @@ exports.deleteOne = (Model) =>
 exports.updateOne = (Model) =>
   catchAsync(async (req, res, next) => {
     // Load the document first to check role-based protections
-    const existing = await Model.findById(req.params.id).select('+password');
+    const existing = await Model.findById(req.params.id);
     if (!existing) {
       return next(new AppError('No document found with that ID', 404));
+    }
+
+    // Passwords change only through /updatePassword and /resetPassword, which
+    // hash them.
+    ['password', 'passwordConfirm', 'passwordChangedAt', 'resetPasswordToken', 'resetPasswordExpires']
+      .forEach((field) => delete req.body[field]);
+
+    if (req.body.role === 'superadmin' && req.user?.role !== 'superadmin') {
+      return next(new AppError('Only a superadmin can make a superadmin', 403));
     }
 
     const isSuperAdmin = existing.role && existing.role === 'superadmin';
@@ -73,7 +82,7 @@ exports.updateOne = (Model) =>
     const doc = await Model.findByIdAndUpdate(req.params.id, req.body, {
       new: true, // return the updated document
       // runValidators: true, // run schema validators
-    }).select("+password");
+    });
     if (!doc) {
       return next(new AppError('No document found with that ID', 404));
     }

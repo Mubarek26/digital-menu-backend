@@ -10,12 +10,16 @@ const Order = require("../models/Order");
 //   (TransactionModule && TransactionModule.saveTransactionToDatabase) ||
 //   (typeof TransactionModule === "function" ? TransactionModule : null);
 exports.initializePayment = catchAsync(async (req, res, next) => {
-  const { amount, currency, phone_number, orderId } = req.body;
+  const { currency, phone_number, orderId } = req.body;
    const tx_ref = `tx_${orderId ? String(orderId) : Date.now()}`;
   // Validate request data
-  if (!amount || !currency || !phone_number || !tx_ref || !orderId) {
+  if (!currency || !phone_number || !tx_ref || !orderId) {
     return next(new appError("Missing required fields", 400));
   }
+  // The order decides what has to be paid, not the request.
+  const order = await Order.findOne({ orderId: String(orderId) });
+  if (!order) return next(new appError("Order not found", 404));
+  const amount = order.totalPrice;
   const response = await fetch(
     "https://api.chapa.co/v1/transaction/initialize",
     {
@@ -54,10 +58,10 @@ exports.initializePayment = catchAsync(async (req, res, next) => {
 });
 
 exports.callBack = catchAsync(async (req, res, next) => {
-  console.log("Payment Callback Request Body:", req.body);
-  const { ref_id, trx_ref } = req.body;
+  const { ref_id } = req.body;
+  const trx_ref = String(req.body.trx_ref || "");
 
-  if (!trx_ref) {
+  if (!/^tx_[\w-]+$/.test(trx_ref)) {
     console.warn("[payment callback] missing trx_ref");
     return res.status(400).send("Missing trx_ref");
   }
@@ -71,8 +75,14 @@ exports.callBack = catchAsync(async (req, res, next) => {
         },
       }
     );
-    console.log("Chapa Verification Response:", response.data);
-    if (response.data.status === "success") {
+    const payment = response.data.data || {};
+    const order = await Order.findOne({ orderId });
+    const isPaidInFull =
+      response.data.status === "success" &&
+      payment.status === "success" &&
+      order !== null &&
+      Number(payment.amount) >= order.totalPrice;
+    if (isPaidInFull) {
       // Store transaction details in your database
       await saveTransactionToDatabase({ tx_ref: trx_ref, status: response.data.status, amount: response.data.data.amount, ref_id });
       await Order.findOneAndUpdate(
@@ -86,7 +96,7 @@ exports.callBack = catchAsync(async (req, res, next) => {
       res.status(400).send("Transaction verification failed");
     }
   } catch (error) {
-    console.error("Webhook error:", error);
+    console.error("Webhook error:", error.message);
     res.status(500).send("Server error");
   }
   // Acknowledge callback
@@ -100,13 +110,11 @@ exports.verifyPayment = catchAsync(async (req, res, next) => {
     req.body?.tx_Ref ||
     req.query?.tx_ref ||
     req.params?.tx_ref;
-  console.log("Payment Request Body:", req.body);
-
   if (!trx_ref) {
     return next(new appError("Missing required fields", 400));
   }
   const response = await fetch(
-    `https://api.chapa.co/v1/transaction/verify/${trx_ref}`,
+    `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(String(trx_ref))}`,
     {
       method: "GET",
       headers: {

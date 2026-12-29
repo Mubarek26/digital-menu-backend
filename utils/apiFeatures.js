@@ -31,7 +31,7 @@ class APIFeatures {
      limitFields() {
         
             if (this.queryString.fields) {
-                const fields = this.queryString.fields.split(',').join(' '); // Convert fields query to space-separated string
+                const fields = String(this.queryString.fields).replace(/\+/g, '').split(',').join(' '); // Convert fields query to space-separated string
                 this.query = this.query.select(fields); // Select specific fields
             }
             else {

@@ -3,6 +3,7 @@ const AppError = require('../utils/appError');
 const catchAsync = require('../utils/catchAsync');
 const factory = require('./handlerFactory'); // Import the handler factory
 const User = require('../models/UserModel');
+const { STAFF, hasRole } = require('../middlewares/requireRole');
 // const { use } = require('react');
 const router = express.Router();
 // const fs = require('fs');
@@ -26,7 +27,10 @@ exports.updateMe = catchAsync(async (req, res, next) => {
   const photo = req.file ? req.file.filename : undefined;
   // 2. Filter out unwanted fields names that are not allowed to be updated
   const filteredBody = {};
-  const allowedFields = ['name', 'photo', 'status', 'phoneNumber'];
+  // Order history goes by phone number, so a customer can't switch to another.
+  const allowedFields = hasRole(req.user, STAFF)
+    ? ['name', 'photo', 'status', 'phoneNumber']
+    : ['name', 'photo'];
   Object.keys(req.body).forEach((el) => {
     if (allowedFields.includes(el)) filteredBody[el] = req.body[el];
   });

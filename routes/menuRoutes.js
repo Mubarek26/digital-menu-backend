@@ -15,9 +15,9 @@ router
   .route("/")
   .get(authController.protect, menuController.getAllMenuItems) // Get all menu items
   .post(
-    uploadImage,
     authController.protect,
     authController.restrictTo("superadmin", "Manager",'Owner'),
+    uploadImage,
     menuController.createMenuItem
   ); // Create a new menu item
 
@@ -27,9 +27,9 @@ router
   .route("/:id")
   .get(authController.protect, menuController.getMenuItem) // Get a specific menu item by ID
   .patch(
-    uploadImage,
     authController.protect,
     authController.restrictTo("Admin", "Manager",'Owner'),
+    uploadImage,
     menuController.updateMenuItem
   ) // Update a menu item by ID
   .delete(

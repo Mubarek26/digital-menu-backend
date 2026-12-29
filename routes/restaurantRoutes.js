@@ -12,14 +12,16 @@ const {
 } = require("../controllers/restaurantController");
 
 const authcontroller = require("../controllers/authController");
+const { requireAdmin } = require("../middlewares/requireRole");
 
 const router = express.Router();
 
 // Create & list restaurants
 router
   .route("/")
-  // Run uploads first to ensure multipart/form-data is parsed before auth middleware
-  .post(uploads, authcontroller.protect, createRestaurant)  // Admin only
+  // The token is in a header or cookie, so nothing is saved to disk before we
+  // know who is asking.
+  .post(authcontroller.protect, requireAdmin, uploads, createRestaurant)  // Admin only
   .get(authcontroller.protect, getAllRestaurants);              // Public or authenticated
 
 // Get, update, delete specific restaurant
@@ -29,7 +31,7 @@ router
   .route("/:id")
   .get(authcontroller.protect, getRestaurantById)
   // Allow updating images via multipart/form-data as well
-  .put(uploads, authcontroller.protect, updateRestaurant)
+  .put(authcontroller.protect, requireAdmin, uploads, updateRestaurant)
   .delete(authcontroller.protect, deleteRestaurant);
 
 

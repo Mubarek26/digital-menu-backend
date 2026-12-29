@@ -1,79 +1,56 @@
-const app = require("../app");
 const AppError = require("../utils/appError");
 
-const handleDuplicateError = (err) => {
-  const message = `Duplicate field value:`;
-  return new AppError(message, 400);
-};
-const sendErrorProd = (err, res) => {
-  // let error={...err}
-  // if (res.headersSent) {
-  //   // If headers are already sent, do not try to send another response
-  //   return;
-  // }
-  if (err.isOperational) {
-     res.status(err.statusCode).json({
-      status: err.status,
-      statusCode: err.statusCode,
-      message: err.message,
-    });
-  } else {
-    res.status(500).json({
-      status: "error",
-      message: "something went wrong",
-      err: err,
-    });
+// Turns known library errors into answers that a person can act on.
+const toAppError = (err) => {
+  if (err.isOperational) return err;
+  if (err.name === "CastError") {
+    return new AppError(`Invalid value for ${err.path}.`, 400);
   }
+  if (err.code === 11000) {
+    return new AppError("This email, phone number or name is already in use.", 400);
+  }
+  if (err.name === "ValidationError") {
+    const messages = Object.values(err.errors || {}).map((e) => e.message);
+    return new AppError(messages.join(" ") || "Invalid data.", 400);
+  }
+  if (err.name === "JsonWebTokenError") {
+    return new AppError("Invalid token. Please log in again.", 401);
+  }
+  if (err.name === "TokenExpiredError") {
+    return new AppError("Your token has expired. Please log in again.", 401);
+  }
+  if (err.name === "MulterError") {
+    return new AppError(
+      err.code === "LIMIT_FILE_SIZE" ? "This picture is too large." : err.message,
+      400
+    );
+  }
+  if (err.type === "entity.parse.failed") {
+    return new AppError("The request is not valid JSON.", 400);
+  }
+  if (err.message === "CORS origin not allowed") {
+    return new AppError(err.message, 403);
+  }
+  return null;
 };
 
-const sendErrorDev = (err, res) => {
-  if (res.headersSent) {
-    // If headers are already sent, do not try to send another response
-    return;
-  }
-  res.status(err.statusCode || 500).json({
-    status: err.status,
-    statusCode: err.statusCode,
-    message: err.message,
-    stack: err.stack,
-    err: err,
-  });
-};
-
+// Every request gets an answer, whatever NODE_ENV is set to. Only development
+// sees what went wrong inside.
 module.exports = (err, req, res, next) => {
-  let error = { ...err };
-  error.message = err.message;
-  console.error("Error:", err.message); // Log the error message
+  if (res.headersSent) return next(err);
+
+  const known = toAppError(err);
+  if (!known) console.error("Unexpected error:", err);
+
+  const statusCode = known?.statusCode || 500;
+  const body = {
+    status: known?.status || "error",
+    statusCode,
+    message: known && statusCode < 500 ? known.message : "Something went wrong",
+  };
   if (process.env.NODE_ENV === "development") {
-    sendErrorDev(err, res);
-  } else if (process.env.NODE_ENV === "production") {
-    if (err.name === "CastError") {
-      err = handleCastErrorDB(err);
-    }
-    if (err.code === 11000) {
-      error = handleDuplicateError(error);
-    }
-    if (err.name === "ValidationError") {
-      err = handleValidationError(err);
-    }
-    if (err.name === "JsonWebTokenError") {
-      err = handlJsonWebTokenError(err);
-    }
-    if (err.name === "TokenExpiredError") {
-      const message = "Your token has expired! Please log in again.";
-      err = new AppError(message, 401);
-    }
-    // if (res.headersSent) {
-    //   // If headers are already sent, do not try to send another response
-    //   return;
-    // }
-    // if (err.isOperational) {
-    //   return res.status(err.statusCode).json({
-    //     status: err.status,
-    //     statusCode: err.statusCode,
-    //     message: err.message,
-    //   });
-    // }
-    sendErrorProd(error, res);
+    body.message = err.message;
+    body.stack = err.stack;
   }
+  res.status(statusCode).json(body);
 };
