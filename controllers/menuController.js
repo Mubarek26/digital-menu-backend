@@ -4,7 +4,7 @@ const MenuItem = require("../models/MenuItem");
 const Restaurant = require("../models/restaurants");
 const fs = require("fs");
 const path = require('path');
-const exp = require("constants");
+const { canManageRestaurant } = require("../utils/orderAccess");
 exports.getAllMenuItems = catchAsync(async (req, res, next) => {
   const menuItems = await MenuItem.find(); // Fetch all menu items from the database
   const fullUrl = req.protocol + "://" + req.get("host");
@@ -111,6 +111,9 @@ exports.createMenuItem = catchAsync(async (req, res, next) => {
   if (!restaurantId) {
     return next(new appError('restaurantId is required to create a menu item', 400));
   }
+  if (!(await canManageRestaurant(req.user, restaurantId))) {
+    return next(new appError('You can only change the menu of your own restaurant', 403));
+  }
 
   const newMenuItem = await MenuItem.create({
     name,
@@ -141,9 +144,12 @@ exports.updateMenuItem = catchAsync(async (req, res, next) => {
   if (!item) {
     return next(new appError("No menu item found with that ID", 404));
   }
+  if (!(await canManageRestaurant(req.user, item.restaurantId))) {
+    return next(new appError("You can only change the menu of your own restaurant", 403));
+  }
   if (req.file) {
-    const oldImagePath = path.join(__dirname, "../uploads/foods", item.image); // Store the old image path
-    if (fs.existsSync(oldImagePath)) {
+    const oldImagePath = path.join(__dirname, "../uploads/foods", path.basename(item.image || "")); // Store the old image path
+    if (item.image && fs.existsSync(oldImagePath)) {
       fs.unlinkSync(oldImagePath); // Delete the old image file
     }
     item.image = req.file.filename; // Update the image path
@@ -192,11 +198,15 @@ exports.updateMenuItem = catchAsync(async (req, res, next) => {
 });
 
 exports.deleteMenuItem = catchAsync(async (req, res, next) => {
-  const deletedMenuItem = await MenuItem.findByIdAndDelete(req.params.id);
+  const item = await MenuItem.findById(req.params.id);
 
-  if (!deletedMenuItem) {
+  if (!item) {
     return next(new appError("No menu item found with that ID", 404));
   }
+  if (!(await canManageRestaurant(req.user, item.restaurantId))) {
+    return next(new appError("You can only change the menu of your own restaurant", 403));
+  }
+  await item.deleteOne();
   res.status(204).json({
     status: "success",
     message: "Menu item deleted successfully",

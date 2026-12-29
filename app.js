@@ -73,8 +73,15 @@ app.use(
 );
 
 // Serve uploaded files (menu images, restaurant images, etc.) from the uploads folder
-app.use("/images", express.static(path.join(__dirname, "uploads")));
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// as pictures only, never as pages or scripts.
+const servePictures = express.static(path.join(__dirname, "uploads"), {
+  setHeaders: (res) => {
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Content-Security-Policy", "default-src 'none'; sandbox");
+  },
+});
+app.use("/images", servePictures);
+app.use("/uploads", servePictures);
 //routes to handle menu items
 
 app.use("/api/v1/menu", menuRoutes); // Import and use menu routes

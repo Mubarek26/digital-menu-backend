@@ -1,6 +1,6 @@
 const multer = require("multer");
 const AppError = require("../utils/appError");
-const path = require("path");
+const { MAX_IMAGE_BYTES, imageFileName, isImage } = require("../utils/imageFile");
 
 // Set up storage for uploaded files
 const storage = multer.diskStorage({
@@ -24,16 +24,13 @@ const storage = multer.diskStorage({
     }
   },
   filename: (req, file, cb) => {
-    const uniqueName = Date.now() + path.extname(file.originalname);
-    cb(null, uniqueName);
+    cb(null, imageFileName(file));
   },
 });
 
 // file filter
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-
-  if (allowedTypes.includes(file.mimetype)) {
+  if (isImage(file)) {
     cb(null, true); // Accept the file
   } else {
     // send error
@@ -44,6 +41,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage: storage,
   fileFilter: fileFilter,
+  limits: { fileSize: MAX_IMAGE_BYTES },
 });
 
 // Accept two fields: logo and banner

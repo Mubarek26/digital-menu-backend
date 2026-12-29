@@ -1,3 +1,5 @@
+const escapeHtml = require("./escapeHtml");
+
 exports.adminTemplate = (name, email, message) => `
 <div style="font-family: Arial, sans-serif; background:#f6f7fb; padding:10px;">
   <div style="max-width:600px; margin:auto; background:#ffffff; border-radius:8px; box-shadow:0 2px 6px rgba(0,0,0,0.1);">
@@ -9,10 +11,10 @@ exports.adminTemplate = (name, email, message) => `
 
     <!-- Body -->
     <div style="padding:15px; color:#333; line-height:1.4; font-size:14px;">
-      <p><b>Name:</b> ${name}</p>
-      <p><b>Email:</b> ${email}</p>
+      <p><b>Name:</b> ${escapeHtml(name)}</p>
+      <p><b>Email:</b> ${escapeHtml(email)}</p>
       <p><b>Message:</b></p>
-      <div style="background:#FFF2EC; padding:10px; border-radius:4px;">${message}</div>
+      <div style="background:#FFF2EC; padding:10px; border-radius:4px;">${escapeHtml(message)}</div>
     </div>
 
     <!-- Footer -->

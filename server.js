@@ -1,6 +1,12 @@
 
 const connectDB = require('./config/db');
 const http = require('http');
+const {
+  authenticateSocket,
+  mayJoinAdmins,
+  mayJoinRestaurant,
+  mayJoinUser,
+} = require('./middlewares/socketAuth');
 const dotenv = require('dotenv');
 dotenv.config();
 
@@ -34,6 +40,8 @@ const allowedOrigins = [
       allowEIO3: true,
     });
 
+    io.use(authenticateSocket);
+
     // Attach io to express so controllers can use it
     app.set('io', io);
 
@@ -59,6 +67,7 @@ const allowedOrigins = [
       // Allow superadmins/managers to subscribe to all order events
       socket.on('joinAdmin', () => {
         try {
+          if (!mayJoinAdmins(socket)) return;
           socket.join('admins');
           console.log(`🔔 Socket ${socket.id} joined admins room`);
         } catch (err) {
@@ -66,10 +75,11 @@ const allowedOrigins = [
         }
       });
 
-      socket.on('joinRestaurant', (restaurantId) => {
+      socket.on('joinRestaurant', async (restaurantId) => {
 
         try {
           if (!restaurantId) return;
+          if (!(await mayJoinRestaurant(socket, restaurantId))) return;
           const room = `restaurant_${String(restaurantId)}`;
           socket.join(room);
           console.log(`🔔 Socket ${socket.id} joined room: ${room}`);
@@ -93,8 +103,8 @@ const allowedOrigins = [
       });
 
       socket.on('join_room', (userId) => {
-
-        socket.join(userId);
+        if (!mayJoinUser(socket, userId)) return;
+        socket.join(String(userId));
         console.log(`🔔 Socket ${socket.id} joined room: ${userId}`);
       });
 

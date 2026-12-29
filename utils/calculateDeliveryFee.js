@@ -49,7 +49,7 @@ module.exports = function calculateDeliveryFee({
 
   if (
     typeof effectiveMaxDistanceKm === "number" &&
-    effectiveMaxDistanceKm >= 0 &&
+    effectiveMaxDistanceKm > 0 && // 0 means no limit
     distanceKm > effectiveMaxDistanceKm
   ) {
     return {
