@@ -15,7 +15,9 @@ const restaurantRoues = require("./routes/restaurantRoutes");
 const setupSwagger = require("./swagger/swagger");
 const settingsRoutes = require("./routes/settingsRoutes");
 const analyticsRoutes = require("./routes/analyticsRoute");
+const contactRoutes = require("./routes/contactRoutes");
 const deliveryRoutes = require("./routes/deliveryRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
 
 dotenv.config(); // Load environment variables
 const app = express();
@@ -50,11 +52,13 @@ const allowedOrigins = [
   "https://digital-menu-backend-73fs.onrender.com/api/v1",
   "https://digital-menu-backend-73fs.onrender.com",
   "https://digital-menu-tau-five.vercel.app",
+  "http://localhost:8080",
   "https://saro-delivery-backend-3003fd28f5b8.herokuapp.com",
   "https://saro-delivery-backend-3003fd28f5b8.herokuapp.com/api/v1",
   "https://saro-dev.vercel.app",
   "https://saro-prod.vercel.app",
-  "http://localhost:5000",
+  "https://saro-landing-dev.vercel.app",
+  "http://localhost:3000",
 ];
 
 app.use(
@@ -70,8 +74,15 @@ app.use(
 );
 
 // Serve uploaded files (menu images, restaurant images, etc.) from the uploads folder
-app.use("/images", express.static(path.join(__dirname, "uploads")));
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// as pictures only, never as pages or scripts.
+const servePictures = express.static(path.join(__dirname, "uploads"), {
+  setHeaders: (res) => {
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Content-Security-Policy", "default-src 'none'; sandbox");
+  },
+});
+app.use("/images", servePictures);
+app.use("/uploads", servePictures);
 //routes to handle menu items
 
 app.use("/api/v1/menu", menuRoutes); // Import and use menu routes
@@ -88,7 +99,9 @@ app.use("/api/v1/categories", categoryRoutes);
 app.use("/api/v1/payment", paymentRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/analytics", analyticsRoutes);
+app.use("/api/v1/contact", contactRoutes);
 app.use("/api/v1/delivery", deliveryRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
 // (restaurant routes already mounted above)
 // console.log('app: mounted /api/v1/settings');
 app.get("/favicon.ico", (req, res) => {

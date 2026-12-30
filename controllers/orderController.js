@@ -14,10 +14,19 @@ const Setting = require("../models/Setting");
 const mongoose = require("mongoose");
 const generateOrderId = require("../utils/generateOrderId");
 const calculateDeliveryFee = require("../utils/calculateDeliveryFee");
+const checkFee = require("../utils/checkFee");
+const { canManageRestaurant } = require("../utils/orderAccess");
+const { ADMINS, STAFF, hasRole } = require("../middlewares/requireRole");
 
-const { orderTries, orderTimers } = require("../utils/dispatcher");
+const {
+  orderTries,
+  orderTimers,
+  clearOrderDispatch,
+  declineOrder,
+  syncDriverAvailability,
+} = require("../utils/dispatcher");
 
-// Emit to both the restaurant-specific room and the global admins room
+// Emit to restaurant room, admins room, and (when provided) the order tracking room
 const emitOrderEvent = (io, restaurantId, event, payload) => {
   if (!io) return;
   if (restaurantId) {
@@ -25,6 +34,15 @@ const emitOrderEvent = (io, restaurantId, event, payload) => {
     io.to(room).emit(event, payload);
   }
   io.to("admins").emit(event, payload);
+  const trackingOrderId = payload?.order?.orderId;
+  if (trackingOrderId) {
+    io.to(`order_${String(trackingOrderId)}`).emit(event, {
+      orderId: trackingOrderId,
+      status: payload.order.status,
+      restaurantConfirmed: payload.order.restaurantConfirmed,
+      driverLocation: payload.order.driverLocation || null,
+    });
+  }
 };
 
 
@@ -79,8 +97,11 @@ exports.createOrder = catchAsync(async (req, res, next) => {
     address,
   } = req.body;
 
-  if (!items || items.length === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: "No items provided in the order." });
+  }
+  if (items.length > 100) {
+    return next(new AppError("Too many items in one order.", 400));
   }
 
   const orderTypeKey = String(orderType || "").toLowerCase();
@@ -96,7 +117,10 @@ exports.createOrder = catchAsync(async (req, res, next) => {
   const resolvedOrderType = orderTypeMap[orderTypeKey] || "Dine-In";
   const isDeliveryOrder = resolvedOrderType === "Delivery";
 
-  const ids = items.map((item) => item._id);
+  const ids = items.map((item) => String(item?._id));
+  if (!ids.every((id) => mongoose.Types.ObjectId.isValid(id))) {
+    return next(new AppError("No valid menu items found for this order.", 400));
+  }
   const menuItems = await MenuItem.find({ _id: { $in: ids } });
 
   if (!menuItems.length) {
@@ -125,7 +149,13 @@ exports.createOrder = catchAsync(async (req, res, next) => {
     });
   }
 
-  const resolvedRestaurantId = restaurantId || restaurantIds[0];
+  // The dishes decide where the order goes, not the address in the request.
+  if (restaurantId && String(restaurantId) !== restaurantIds[0]) {
+    return next(
+      new AppError("These items do not belong to this restaurant.", 400)
+    );
+  }
+  const resolvedRestaurantId = restaurantIds[0];
   if (!resolvedRestaurantId) {
     return next(
       new AppError("Unable to determine the restaurant for this order.", 400)
@@ -194,10 +224,14 @@ exports.createOrder = catchAsync(async (req, res, next) => {
     }
 
     const quantity = Number(item.quantity);
-    if (!Number.isFinite(quantity) || quantity < 1) {
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
       return next(
         new AppError(`Invalid quantity for menu item ${item._id}`, 400)
       );
+    }
+
+    if (menuItem.isAvailable === false) {
+      return next(new AppError(`${menuItem.name} is not available now.`, 400));
     }
 
     subtotal += menuItem.price * quantity;
@@ -212,15 +246,16 @@ exports.createOrder = catchAsync(async (req, res, next) => {
   subtotal = Math.round(subtotal * 100) / 100;
 
   let deliveryDistanceKm = null;
-  const deliveryFeeOverride = parseNumeric(req.body.deliveryFee);
-  let deliveryFee =
-    deliveryFeeOverride !== null ? Math.max(0, deliveryFeeOverride) : 0;
+  let deliveryFee = 0;
 
-  if (deliveryFeeOverride === null && isDeliveryOrder) {
+  if (isDeliveryOrder) {
+    const shownFee = parseNumeric(req.body.deliveryFee ?? undefined);
     const { fee, distanceKm, exceededDistance } = calculateDeliveryFee({
       restaurantCoords,
       customerCoords,
-      baseFee: baseDeliveryFee,
+      // The customer app shows distance times rate, without the base fee. The
+      // base fee only applies when no fee was shown.
+      baseFee: shownFee === null ? baseDeliveryFee : 0,
       perKmRate,
       maxDistanceKm: maxDeliveryDistanceKm,
       settings,
@@ -235,21 +270,14 @@ exports.createOrder = catchAsync(async (req, res, next) => {
       );
     }
 
-    if (fee !== null && typeof fee !== "undefined") {
-      deliveryFee = fee;
-    }
+    deliveryFee = checkFee(shownFee, fee);
     deliveryDistanceKm = distanceKm;
   }
 
-  if (!isDeliveryOrder && deliveryFeeOverride === null) {
-    deliveryFee = 0;
-  }
-
-  let serviceFee = parseNumeric(req.body.serviceFee);
-  if (serviceFee === null) {
-    serviceFee = defaultServiceFee;
-  }
-  serviceFee = Math.max(0, serviceFee);
+  const serviceFee = checkFee(
+    parseNumeric(req.body.serviceFee ?? undefined),
+    defaultServiceFee
+  );
 
   const totalPrice = Math.max(
     0,
@@ -344,6 +372,13 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
   const filter = {};
   let restaurant = null;
 
+  if (!hasRole(req.user, STAFF)) {
+    return res.status(403).json({
+      status: "fail",
+      message: "You are not authorized to view orders",
+    });
+  }
+
   // 1️⃣ If restaurantId is passed in query (explicit request)
   if (req.query?.restaurantId) {
     restaurant = await Restaurant.findById(req.query.restaurantId);
@@ -351,6 +386,12 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
       return res.status(404).json({
         status: "fail",
         message: "Restaurant not found",
+      });
+    }
+    if (!(await canManageRestaurant(req.user, restaurant._id))) {
+      return res.status(403).json({
+        status: "fail",
+        message: "You are not authorized to view these orders",
       });
     }
     filter.restaurantId = restaurant._id;
@@ -379,7 +420,7 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
   }
 
   // 4️⃣ Managers or SuperAdmins can see all restaurants
-  else if (role === "manager" || role === "superadmin") {
+  else if (hasRole(req.user, ADMINS)) {
     // no filter applied — they can see all orders
   }
 
@@ -445,7 +486,10 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
   if (rawSearch) {
     const trimmedSearch = String(rawSearch).trim();
     if (trimmedSearch) {
-      const regex = new RegExp(trimmedSearch, "i");
+      const literal = trimmedSearch
+        .slice(0, 50)
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(literal, "i");
       searchCondition = {
         $or: [
           { phoneNumber: regex },
@@ -587,6 +631,9 @@ exports.confirmOrder = catchAsync(async (req, res, next) => {
   if (!order) {
     throw new AppError("Order not found", 404);
   }
+  if (!(await canManageRestaurant(req.user, order.restaurantId))) {
+    throw new AppError("You are not authorized to change this order", 403);
+  }
 
   // Atomically set restaurantConfirmed=true only if the order isn't cancelled and not already confirmed
   const updated = await Order.findOneAndUpdate(
@@ -628,17 +675,30 @@ exports.confirmOrder = catchAsync(async (req, res, next) => {
 
 // Update order status
 exports.updateOrderStatus = catchAsync(async (req, res, next) => {
-  const status = req.body.status;
+  const status = String(req.body.status || "").trim().toLowerCase();
+  if (!Order.schema.path("status").enumValues.includes(status)) {
+    throw new AppError("Unknown order status", 400);
+  }
 
-  // If cancelling, do an atomic update that prevents cancelling an already-accepted order
+  const current = await Order.findById(req.params.id).select("restaurantId");
+  if (!current) throw new AppError("Order not found", 404);
+  if (!(await canManageRestaurant(req.user, current.restaurantId))) {
+    throw new AppError("You are not authorized to change this order", 403);
+  }
+
+  // If cancelling, do an atomic update that prevents cancelling an already-completed order
   if (String(status).toLowerCase() === "cancelled") {
     const updated = await Order.findOneAndUpdate(
       { _id: req.params.id, status: { $nin: ["cancelled", "completed"] } },
-      { $set: { status, updatedAt: Date.now() } },
+      { $set: { status, assignmentExpiresAt: null, triedDriverIds: [], updatedAt: Date.now() } },
       { new: true }
     );
     if (!updated) {
       throw new AppError("Cannot cancel order: it may already be completed or cancelled", 400);
+    }
+    clearOrderDispatch(updated._id);
+    if (updated.assignedEmployeeId) {
+      await syncDriverAvailability(updated.assignedEmployeeId, req.app.get("io"));
     }
     try {
       const io = req.app.get("io");
@@ -662,21 +722,9 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
 
   // Atomically accept an order that is currently unassigned (or already assigned to this user)
   if (String(status).toLowerCase() === "accepted") {
-    // Support multiple shapes to identify the acting employee
-    const actorId =
-      req.user?._id ||
-      req.user?.id ||
-      req.body?.userId ||
-      req.body?.employeeId ||
-      req.body?.assignedEmployeeId ||
-      req.body?.user?._id ||
-      req.body?.user?.id ||
-      req.headers?.["x-user-id"] ||
-      req.headers?.["x-employee-id"];
-
-    if (!actorId) {
-      throw new AppError("User context is required to accept an order", 400);
-    }
+    // Only the logged-in employee can take an order, never someone named in the
+    // request.
+    const actorId = req.user._id;
 
     const updated = await Order.findOneAndUpdate(
       {
@@ -691,6 +739,8 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
         $set: {
           status: "accepted",
           assignedEmployeeId: actorId,
+          assignmentExpiresAt: null,
+          triedDriverIds: [],
           updatedAt: Date.now(),
         },
       },
@@ -705,11 +755,8 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     }
 
     // Clear dispatcher tracking since the order is now owned by this user
-    orderTries.delete(String(updated._id));
-    if (orderTimers.has(String(updated._id))) {
-      clearTimeout(orderTimers.get(String(updated._id)));
-      orderTimers.delete(String(updated._id));
-    }
+    clearOrderDispatch(updated._id);
+    await syncDriverAvailability(actorId, req.app.get("io"));
 
     try {
       const io = req.app.get("io");
@@ -738,8 +785,17 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
   }
   order.status = status;
   order.assignedEmployeeId = req.user ? req.user._id : order.assignedEmployeeId;
+  if (status === "completed" || status === "in transit") {
+    order.assignmentExpiresAt = null;
+    order.triedDriverIds = [];
+    clearOrderDispatch(order._id);
+  }
   order.updatedAt = Date.now();
   await order.save({ validateBeforeSave: false });
+
+  if (order.assignedEmployeeId) {
+    await syncDriverAvailability(order.assignedEmployeeId, req.app.get("io"));
+  }
 
 
 
@@ -763,14 +819,39 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
   });
 });
 
+// Driver declines a pending assigned order -> immediately reassigns
+exports.declineAssignedOrder = catchAsync(async (req, res, next) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  try {
+    const result = await declineOrder(
+      req.params.id,
+      req.user._id,
+      reason,
+      req.app.get("io")
+    );
+    res.status(200).json({
+      status: "success",
+      message: result.reassigned
+        ? "Order declined and reassigned to another driver"
+        : "Order declined and broadcast to available drivers",
+      data: result,
+    });
+  } catch (err) {
+    return next(new AppError(err.message, err.statusCode || 400));
+  }
+});
+
 
 exports.getAllTotalRevenue = catchAsync(async (req, res, next) => {
   // Determine restaurant filter (same priority as getAllOrders)
   const role = String(req.user?.role || "").toLowerCase();
   let restaurantId;
   if (req.query && req.query.restaurantId) {
+    if (!(await canManageRestaurant(req.user, req.query.restaurantId))) {
+      return next(new AppError("You are not authorized to view this", 403));
+    }
     try {
-      restaurantId = mongoose.Types.ObjectId(req.query.restaurantId);
+      restaurantId = new mongoose.Types.ObjectId(String(req.query.restaurantId));
     } catch (err) {
       return next(new AppError("Invalid restaurantId", 400));
     }
@@ -815,7 +896,10 @@ exports.getTotalOrders = catchAsync(async (req, res, next) => {
   const role = String(req.user?.role || "").toLowerCase();
   const filter = {};
   if (req.query && req.query.restaurantId) {
-    filter.restaurantId = req.query.restaurantId;
+    if (!(await canManageRestaurant(req.user, req.query.restaurantId))) {
+      return next(new AppError("You are not authorized to view this", 403));
+    }
+    filter.restaurantId = String(req.query.restaurantId);
   } else if (req.user && role === "owner") {
     const restaurant = await Restaurant.findOne({ ownerId: req.user._id });
     if (!restaurant) {
@@ -845,7 +929,8 @@ exports.getMyOrders = catchAsync(async (req, res, next) => {
   const orders = await Order.find({ assignedEmployeeId: userId })
   .sort({ createdAt: -1 })
   .limit(20)
-  .populate({ path: 'items.menuItem', select: 'price' });
+  .populate({ path: 'items.menuItem', select: 'price' })
+  .populate({ path: 'restaurantId', select: 'name address contact' });
   // get the price of each order
 
   res.status(200).json({
@@ -858,8 +943,11 @@ exports.getTopSellingItems = catchAsync(async (req, res, next) => {
   const role = String(req.user?.role || "").toLowerCase();
   let restaurantId;
   if (req.query && req.query.restaurantId) {
+    if (!(await canManageRestaurant(req.user, req.query.restaurantId))) {
+      return next(new AppError("You are not authorized to view this", 403));
+    }
     try {
-      restaurantId = mongoose.Types.ObjectId(req.query.restaurantId);
+      restaurantId = new mongoose.Types.ObjectId(String(req.query.restaurantId));
     } catch (err) {
       return next(new AppError("Invalid restaurantId", 400));
     }
@@ -921,8 +1009,11 @@ exports.activeCustomers = catchAsync(async (req, res, next) => {
   const role = String(req.user?.role || "").toLowerCase();
   let restaurantId;
   if (req.query && req.query.restaurantId) {
+    if (!(await canManageRestaurant(req.user, req.query.restaurantId))) {
+      return next(new AppError("You are not authorized to view this", 403));
+    }
     try {
-      restaurantId = mongoose.Types.ObjectId(req.query.restaurantId);
+      restaurantId = new mongoose.Types.ObjectId(String(req.query.restaurantId));
     } catch (err) {
       return next(new AppError("Invalid restaurantId", 400));
     }
@@ -965,12 +1056,16 @@ exports.activeCustomers = catchAsync(async (req, res, next) => {
 
 // recent orders 
 exports.getRecentOrders = catchAsync(async (req, res, next) => {
-const {phoneNumber} = req.body
-if (!phoneNumber) {
+// Customers see the orders of their own number. Only staff can look up another.
+const requested = hasRole(req.user, STAFF)
+  ? req.body.phoneNumber
+  : req.user.phoneNumber;
+const digits = String(requested || "").trim().replace(/^\+/, "");
+if (!digits) {
   return next(new AppError("Please provide phone number", 400));
 }
 // fetch recent orders for the number
-const orders=await Order.find({phoneNumber})
+const orders=await Order.find({ phoneNumber: { $in: [digits, `+${digits}`] } })
 .sort({createdAt: -1}).limit(20)
 .populate('restaurantId', 'name address')
 .populate('assignedEmployeeId', 'name phoneNumber');

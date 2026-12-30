@@ -14,7 +14,7 @@ router.get("/top-restaurants", authController.protect, restrictToSuperadmin , ge
 router.get("/orders-distribution", authController.protect, restrictToRoles, getOrdersDistribution);
 router.get("/restaurant-names", authController.protect, restrictToSuperadmin, getRestaurantsNames);
 router.get("/restaurant-name", authController.protect, getRestaurantName);
-router.get("/owner-restaurant", restrictToRoles, getOwnerRestaurant);
+router.get("/owner-restaurant", authController.protect, restrictToRoles, getOwnerRestaurant);
 router.get("/recent-pending-orders", authController.protect, restrictToRoles, getRecentPendingOrders);
 
 

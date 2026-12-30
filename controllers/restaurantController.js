@@ -3,6 +3,11 @@
 const Restaurant = require("../models/restaurants");
 const fs = require("fs");
 const path = require("path");
+const { STAFF, hasRole } = require("../middlewares/requireRole");
+
+// Customers have no need for an owner's private email and phone number.
+const ownerFieldsFor = (user) =>
+  hasRole(user, STAFF) ? "name email phoneNumber" : "name";
 
 /**
  * 🏠 CREATE a restaurant (admin only)
@@ -41,10 +46,6 @@ const createRestaurant = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Name is required",
-        receivedBodyKeys: Object.keys(req.body),
-        files: req.files ? Object.keys(req.files) : [],
-        contentType: req.headers['content-type'] || null,
-        cookies: req.cookies || null
       });
     }
 
@@ -83,7 +84,7 @@ const createRestaurant = async (req, res) => {
  */
 const getAllRestaurants = async (req, res) => {
   try {
-    const restaurants = await Restaurant.find().populate("ownerId", "name email phoneNumber");
+    const restaurants = await Restaurant.find().populate("ownerId", ownerFieldsFor(req.user));
     res.status(200).json({ success: true, restaurants });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -95,7 +96,7 @@ const getAllRestaurants = async (req, res) => {
  */
 const getRestaurantById = async (req, res) => {
   try {
-    const restaurant = await Restaurant.findById(req.params.id).populate("ownerId", "name email phoneNumber");
+    const restaurant = await Restaurant.findById(req.params.id).populate("ownerId", ownerFieldsFor(req.user));
     if (!restaurant)
       return res.status(404).json({ success: false, message: "Restaurant not found" });
 
@@ -152,7 +153,7 @@ const assignOwner = async (req, res) => {
     }
 
     restaurant.ownerId = ownerId;
-    restaurant.status = "active"; // optional: activate when assigned
+    // restaurant.status = "active"; // optional: activate when assigned
     await restaurant.save();
     // populate owner info before returning so frontend has name/email/phone
     await restaurant.populate("ownerId", "name email phoneNumber");
@@ -192,7 +193,7 @@ const updateRestaurant = async (req, res) => {
       if (req.files.logo && req.files.logo[0]) {
         const oldLogo = restaurant.images?.logo;
         if (oldLogo) {
-          const oldPath = path.join(__dirname, "../uploads/restaurants", oldLogo);
+          const oldPath = path.join(__dirname, "../uploads/restaurants", path.basename(oldLogo));
           if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
         }
         restaurant.images = restaurant.images || {};
@@ -201,7 +202,7 @@ const updateRestaurant = async (req, res) => {
       if (req.files.banner && req.files.banner[0]) {
         const oldBanner = restaurant.images?.banner;
         if (oldBanner) {
-          const oldPath = path.join(__dirname, "../uploads/restaurants", oldBanner);
+          const oldPath = path.join(__dirname, "../uploads/restaurants", path.basename(oldBanner));
           if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
         }
         restaurant.images = restaurant.images || {};

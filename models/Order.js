@@ -2,7 +2,6 @@ const mongoose = require("mongoose");
 const { stripLow } = require("validator");
 
 const orderSchema = new mongoose.Schema({
-  orderId: String,
   tableNumber: {
     type: String,
     // required: true, // you can remove this if not using table numbers
@@ -31,7 +30,7 @@ const orderSchema = new mongoose.Schema({
 
   status: {
     type: String,
-    enum: ["pending", "preparing", "ready", "completed","accepted", "cancelled"],
+    enum: ["pending", "preparing", "ready", "in transit", "completed", "accepted", "cancelled"],
     default: "pending",
   },
   phoneNumber: {
@@ -85,6 +84,30 @@ const orderSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     default: null, // ID of the employee assigned to this order
     ref: "User", // Assuming you have a User model for employees
+  },
+  assignmentExpiresAt: {
+    type: Date,
+    default: null,
+  },
+  declinedBy: [
+    {
+      driverId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      reason: { type: String, default: "" },
+      declinedAt: { type: Date, default: Date.now },
+    },
+  ],
+  triedDriverIds: [
+    {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+  ],
+  driverLocation: {
+    lat: { type: Number, default: null },
+    lng: { type: Number, default: null },
+    heading: { type: Number, default: null },
+    speed: { type: Number, default: null },
+    updatedAt: { type: Date, default: null },
   },
   restaurantId: {
     type: mongoose.Schema.Types.ObjectId,

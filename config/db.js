@@ -7,7 +7,7 @@ const ensureSuperAdmin = require('../utils/ensureSuperAdmin');
 
 
 const connectDB = async () => {
-  const envName = (process.env.NODE_ENV || 'development').trim().toLowerCase();
+  const envName = (process.env.ENV_NAME || process.env.NODE_ENV || 'development').trim().toLowerCase();
   const uriByEnv = {
     development: process.env.DATABASE_DEV,
     dev: process.env.DATABASE_DEV,
@@ -16,7 +16,7 @@ const connectDB = async () => {
     local: process.env.DATABASE_LOCAL,
   };
 
-  const uri = uriByEnv[envName] || process.env.DATABASE_DEV;
+  const uri = uriByEnv[envName];
 
   if (!uri) {
     console.error(`❌ No database URI configured for ENV_NAME='${envName}'. Available ENV_NAME values: development/dev, production/prod, local.`);
