@@ -18,9 +18,15 @@ const checkFee = require("../utils/checkFee");
 const { canManageRestaurant } = require("../utils/orderAccess");
 const { ADMINS, STAFF, hasRole } = require("../middlewares/requireRole");
 
-const { orderTries, orderTimers } = require("../utils/dispatcher");
+const {
+  orderTries,
+  orderTimers,
+  clearOrderDispatch,
+  declineOrder,
+  syncDriverAvailability,
+} = require("../utils/dispatcher");
 
-// Emit to both the restaurant-specific room and the global admins room
+// Emit to restaurant room, admins room, and (when provided) the order tracking room
 const emitOrderEvent = (io, restaurantId, event, payload) => {
   if (!io) return;
   if (restaurantId) {
@@ -28,6 +34,15 @@ const emitOrderEvent = (io, restaurantId, event, payload) => {
     io.to(room).emit(event, payload);
   }
   io.to("admins").emit(event, payload);
+  const trackingOrderId = payload?.order?.orderId;
+  if (trackingOrderId) {
+    io.to(`order_${String(trackingOrderId)}`).emit(event, {
+      orderId: trackingOrderId,
+      status: payload.order.status,
+      restaurantConfirmed: payload.order.restaurantConfirmed,
+      driverLocation: payload.order.driverLocation || null,
+    });
+  }
 };
 
 
@@ -671,15 +686,19 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     throw new AppError("You are not authorized to change this order", 403);
   }
 
-  // If cancelling, do an atomic update that prevents cancelling an already-accepted order
+  // If cancelling, do an atomic update that prevents cancelling an already-completed order
   if (String(status).toLowerCase() === "cancelled") {
     const updated = await Order.findOneAndUpdate(
       { _id: req.params.id, status: { $nin: ["cancelled", "completed"] } },
-      { $set: { status, updatedAt: Date.now() } },
+      { $set: { status, assignmentExpiresAt: null, triedDriverIds: [], updatedAt: Date.now() } },
       { new: true }
     );
     if (!updated) {
       throw new AppError("Cannot cancel order: it may already be completed or cancelled", 400);
+    }
+    clearOrderDispatch(updated._id);
+    if (updated.assignedEmployeeId) {
+      await syncDriverAvailability(updated.assignedEmployeeId, req.app.get("io"));
     }
     try {
       const io = req.app.get("io");
@@ -720,6 +739,8 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
         $set: {
           status: "accepted",
           assignedEmployeeId: actorId,
+          assignmentExpiresAt: null,
+          triedDriverIds: [],
           updatedAt: Date.now(),
         },
       },
@@ -734,11 +755,8 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     }
 
     // Clear dispatcher tracking since the order is now owned by this user
-    orderTries.delete(String(updated._id));
-    if (orderTimers.has(String(updated._id))) {
-      clearTimeout(orderTimers.get(String(updated._id)));
-      orderTimers.delete(String(updated._id));
-    }
+    clearOrderDispatch(updated._id);
+    await syncDriverAvailability(actorId, req.app.get("io"));
 
     try {
       const io = req.app.get("io");
@@ -767,8 +785,17 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
   }
   order.status = status;
   order.assignedEmployeeId = req.user ? req.user._id : order.assignedEmployeeId;
+  if (status === "completed" || status === "in transit") {
+    order.assignmentExpiresAt = null;
+    order.triedDriverIds = [];
+    clearOrderDispatch(order._id);
+  }
   order.updatedAt = Date.now();
   await order.save({ validateBeforeSave: false });
+
+  if (order.assignedEmployeeId) {
+    await syncDriverAvailability(order.assignedEmployeeId, req.app.get("io"));
+  }
 
 
 
@@ -790,6 +817,28 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     message: "Order status updated successfully",
     data: { order },
   });
+});
+
+// Driver declines a pending assigned order -> immediately reassigns
+exports.declineAssignedOrder = catchAsync(async (req, res, next) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  try {
+    const result = await declineOrder(
+      req.params.id,
+      req.user._id,
+      reason,
+      req.app.get("io")
+    );
+    res.status(200).json({
+      status: "success",
+      message: result.reassigned
+        ? "Order declined and reassigned to another driver"
+        : "Order declined and broadcast to available drivers",
+      data: result,
+    });
+  } catch (err) {
+    return next(new AppError(err.message, err.statusCode || 400));
+  }
 });
 
 
@@ -880,7 +929,8 @@ exports.getMyOrders = catchAsync(async (req, res, next) => {
   const orders = await Order.find({ assignedEmployeeId: userId })
   .sort({ createdAt: -1 })
   .limit(20)
-  .populate({ path: 'items.menuItem', select: 'price' });
+  .populate({ path: 'items.menuItem', select: 'price' })
+  .populate({ path: 'restaurantId', select: 'name address contact' });
   // get the price of each order
 
   res.status(200).json({

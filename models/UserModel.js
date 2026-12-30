@@ -67,7 +67,19 @@ const userSchema = new mongoose.Schema({
     select: false, // Exclude from queries by default
   },
   last_assigned_at: { type: Date, default: new Date(0) },
+  currentLocation: {
+    type: {
+      type: String,
+      enum: ['Point'],
+    },
+    coordinates: {
+      type: [Number],
+    },
+    updatedAt: { type: Date, default: null },
+  },
 });
+
+userSchema.index({ currentLocation: '2dsphere' }, { sparse: true });
 
 userSchema.pre('save', async function (next) {
   if (!this.isModified('password')) return next();

@@ -85,6 +85,30 @@ const orderSchema = new mongoose.Schema({
     default: null, // ID of the employee assigned to this order
     ref: "User", // Assuming you have a User model for employees
   },
+  assignmentExpiresAt: {
+    type: Date,
+    default: null,
+  },
+  declinedBy: [
+    {
+      driverId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      reason: { type: String, default: "" },
+      declinedAt: { type: Date, default: Date.now },
+    },
+  ],
+  triedDriverIds: [
+    {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+  ],
+  driverLocation: {
+    lat: { type: Number, default: null },
+    lng: { type: Number, default: null },
+    heading: { type: Number, default: null },
+    speed: { type: Number, default: null },
+    updatedAt: { type: Date, default: null },
+  },
   restaurantId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Restaurant",

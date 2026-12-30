@@ -11,4 +11,9 @@ router.route("/report").get(
 	deliveryController.getDeliveryEarnings
 );
 
+router
+    .route("/availability")
+    .get(authController.protect, requireStaff, deliveryController.getAvailability)
+    .patch(authController.protect, requireStaff, deliveryController.updateAvailability);
+
 module.exports = router;
