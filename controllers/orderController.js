@@ -690,7 +690,7 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
   if (String(status).toLowerCase() === "cancelled") {
     const updated = await Order.findOneAndUpdate(
       { _id: req.params.id, status: { $nin: ["cancelled", "completed"] } },
-      { $set: { status, assignmentExpiresAt: null, updatedAt: Date.now() } },
+      { $set: { status, assignmentExpiresAt: null, triedDriverIds: [], updatedAt: Date.now() } },
       { new: true }
     );
     if (!updated) {
@@ -740,6 +740,7 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
           status: "accepted",
           assignedEmployeeId: actorId,
           assignmentExpiresAt: null,
+          triedDriverIds: [],
           updatedAt: Date.now(),
         },
       },
@@ -786,6 +787,7 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
   order.assignedEmployeeId = req.user ? req.user._id : order.assignedEmployeeId;
   if (status === "completed" || status === "in transit") {
     order.assignmentExpiresAt = null;
+    order.triedDriverIds = [];
     clearOrderDispatch(order._id);
   }
   order.updatedAt = Date.now();
@@ -927,7 +929,8 @@ exports.getMyOrders = catchAsync(async (req, res, next) => {
   const orders = await Order.find({ assignedEmployeeId: userId })
   .sort({ createdAt: -1 })
   .limit(20)
-  .populate({ path: 'items.menuItem', select: 'price' });
+  .populate({ path: 'items.menuItem', select: 'price' })
+  .populate({ path: 'restaurantId', select: 'name address contact' });
   // get the price of each order
 
   res.status(200).json({

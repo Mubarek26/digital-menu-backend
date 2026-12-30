@@ -79,6 +79,8 @@ const userSchema = new mongoose.Schema({
   },
 });
 
+userSchema.index({ currentLocation: '2dsphere' }, { sparse: true });
+
 userSchema.pre('save', async function (next) {
   if (!this.isModified('password')) return next();
   this.password = await bcrypt.hash(this.password, 12);

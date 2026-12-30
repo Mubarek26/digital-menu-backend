@@ -96,6 +96,12 @@ const orderSchema = new mongoose.Schema({
       declinedAt: { type: Date, default: Date.now },
     },
   ],
+  triedDriverIds: [
+    {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+  ],
   driverLocation: {
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },

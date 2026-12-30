@@ -2,6 +2,7 @@
 const cron = require("node-cron");
 const User = require("../models/UserModel");
 const Order = require("../models/Order");
+const Restaurant = require("../models/restaurants");
 const { sendPushToUser } = require("./pushService");
 
 const ROLE_MAP = {
@@ -20,9 +21,33 @@ const MAX_ACTIVE_ORDERS_PER_DRIVER = Math.max(
 // Module-scoped socket.io instance (set when dispatcher() starts)
 let io = null;
 
-// GLOBAL state shared across the entire backend
+// In-memory timer cache (DB `assignmentExpiresAt` + `triedDriverIds` are source
+// of truth so server restarts never lose pending timeouts or retry history).
 const orderTimers = new Map();
 const orderTries = new Map();
+
+function isValidLngLat(coords) {
+  return (
+    Array.isArray(coords) &&
+    coords.length === 2 &&
+    Number.isFinite(Number(coords[0])) &&
+    Number.isFinite(Number(coords[1]))
+  );
+}
+
+// Haversine distance in km between two [lng, lat] coordinate pairs
+function haversineKm(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(Number(b[1]) - Number(a[1]));
+  const dLng = toRad(Number(b[0]) - Number(a[0]));
+  const lat1 = toRad(Number(a[1]));
+  const lat2 = toRad(Number(b[1]));
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
 
 // Build a non-PII summary for broadcast events (no phone, address, or GPS)
 function buildPublicOrderSummary(order) {
@@ -45,6 +70,28 @@ function clearOrderDispatch(orderId) {
     clearTimeout(orderTimers.get(key));
     orderTimers.delete(key);
   }
+}
+
+function collectTriedIds(order, extraExcludeId) {
+  const key = String(order._id);
+  const ids = new Set();
+
+  const mem = orderTries.get(key);
+  if (mem) {
+    for (const id of mem) ids.add(String(id));
+  }
+  if (Array.isArray(order.triedDriverIds)) {
+    for (const id of order.triedDriverIds) ids.add(String(id));
+  }
+  if (Array.isArray(order.declinedBy)) {
+    for (const entry of order.declinedBy) {
+      if (entry?.driverId) ids.add(String(entry.driverId));
+    }
+  }
+  if (extraExcludeId) ids.add(String(extraExcludeId));
+
+  orderTries.set(key, ids);
+  return [...ids];
 }
 
 async function countActiveOrders(driverId) {
@@ -90,7 +137,10 @@ async function syncDriverAvailability(driverId, ioInstance) {
   return nextStatus;
 }
 
-async function findNextEligibleEmployee(role, excludeIds = []) {
+// Choose the nearest eligible driver to the restaurant when GPS coordinates are
+// available, breaking ties (and falling back when GPS is absent) by
+// `last_assigned_at` ascending (fair round-robin).
+async function findNextEligibleEmployee(role, excludeIds = [], restaurantId = null) {
   const candidates = await User.find({
     role,
     status: "available",
@@ -98,16 +148,55 @@ async function findNextEligibleEmployee(role, excludeIds = []) {
     _id: { $nin: excludeIds },
   })
     .sort({ last_assigned_at: 1 })
-    .limit(20)
-    .select("_id status role active last_assigned_at");
+    .limit(50)
+    .select("_id status role active last_assigned_at currentLocation");
 
-  for (const candidate of candidates) {
-    const activeCount = await countActiveOrders(candidate._id);
-    if (activeCount < MAX_ACTIVE_ORDERS_PER_DRIVER) {
-      return candidate;
+  if (!candidates.length) return null;
+
+  let restaurantCoords = null;
+  if (restaurantId) {
+    const restaurant = await Restaurant.findById(restaurantId)
+      .select("address.coordinates.coordinates")
+      .lean();
+    const coords = restaurant?.address?.coordinates?.coordinates;
+    if (isValidLngLat(coords)) {
+      restaurantCoords = coords;
     }
   }
-  return null;
+
+  const eligible = [];
+  for (const candidate of candidates) {
+    const activeCount = await countActiveOrders(candidate._id);
+    if (activeCount >= MAX_ACTIVE_ORDERS_PER_DRIVER) continue;
+
+    const driverCoords = candidate?.currentLocation?.coordinates;
+    const distanceKm =
+      restaurantCoords && isValidLngLat(driverCoords)
+        ? haversineKm(driverCoords, restaurantCoords)
+        : null;
+
+    eligible.push({
+      candidate,
+      distanceKm,
+      lastAssignedMs: candidate.last_assigned_at
+        ? new Date(candidate.last_assigned_at).getTime()
+        : 0,
+    });
+  }
+
+  if (!eligible.length) return null;
+
+  eligible.sort((a, b) => {
+    const aHasDist = a.distanceKm !== null;
+    const bHasDist = b.distanceKm !== null;
+    if (aHasDist && bHasDist && Math.abs(a.distanceKm - b.distanceKm) > 0.05) {
+      return a.distanceKm - b.distanceKm;
+    }
+    if (aHasDist !== bHasDist) return aHasDist ? -1 : 1;
+    return a.lastAssignedMs - b.lastAssignedMs;
+  });
+
+  return eligible[0].candidate;
 }
 
 // ---------------------------------------------------------------------
@@ -135,17 +224,22 @@ async function assignEmployee(order, employee) {
   order.assignedEmployeeId = employee._id;
   order.status = "pending";
   order.assignmentExpiresAt = expiresAt;
+  const triedSet = new Set((order.triedDriverIds || []).map(String));
+  triedSet.add(String(employee._id));
+  order.triedDriverIds = [...triedSet];
   await order.save();
 
   employee.last_assigned_at = new Date();
   await employee.save({ validateBeforeSave: false });
 
   const key = String(order._id);
-  const tried = orderTries.get(key) || new Set();
-  tried.add(String(employee._id));
-  orderTries.set(key, tried);
+  const memTried = orderTries.get(key) || new Set();
+  memTried.add(String(employee._id));
+  orderTries.set(key, memTried);
 
-  const fresh = await Order.findById(order._id).lean();
+  const fresh = await Order.findById(order._id)
+    .populate({ path: "restaurantId", select: "name address contact" })
+    .lean();
 
   if (io) {
     io.to(String(employee._id)).emit("order_assigned", {
@@ -154,7 +248,6 @@ async function assignEmployee(order, employee) {
     });
   }
 
-  // Send high-priority Web Push so locked/backgrounded devices still alert
   sendPushToUser(employee._id, {
     title: "New Delivery Assignment!",
     body: `Order #${order.orderId} — ETB ${Number(order.totalPrice || 0).toFixed(0)}. Tap to accept within 60s.`,
@@ -194,19 +287,19 @@ async function broadcastAvailableOrder(order) {
 }
 
 async function reassignOrder(order, excludeId) {
-  const key = String(order._id);
-  const tried = orderTries.get(key) || new Set();
-  if (excludeId) tried.add(String(excludeId));
-  orderTries.set(key, tried);
+  const triedIds = collectTriedIds(order, excludeId);
 
   const nextEmployee = await findNextEligibleEmployee(
     ROLE_MAP[order.orderType],
-    [...tried]
+    triedIds,
+    order.restaurantId
   );
 
   if (!nextEmployee) {
     await broadcastAvailableOrder(order);
-    orderTries.delete(key);
+    order.triedDriverIds = [];
+    await order.save({ validateBeforeSave: false });
+    orderTries.delete(String(order._id));
     return null;
   }
 
@@ -311,7 +404,10 @@ function dispatcher(ioInstance) {
 
   cron.schedule("*/30 * * * * *", async () => {
     try {
-      const cutoff = new Date(Date.now() - RESTAURANT_TIMEOUT_MS);
+      const now = new Date();
+      const cutoff = new Date(now.getTime() - RESTAURANT_TIMEOUT_MS);
+
+      // 1. Auto-cancel orders unconfirmed by the restaurant past timeout
       const staleOrders = await Order.find({
         status: "pending",
         restaurantConfirmed: false,
@@ -321,10 +417,24 @@ function dispatcher(ioInstance) {
       for (const order of staleOrders) {
         order.status = "cancelled";
         order.assignmentExpiresAt = null;
+        order.triedDriverIds = [];
         await order.save({ validateBeforeSave: false });
         clearOrderDispatch(order._id);
       }
 
+      // 2. Restart-safe timeout sweep: reassign pending assignments whose
+      //    persisted `assignmentExpiresAt` has passed (survives restarts).
+      const expiredAssignments = await Order.find({
+        status: "pending",
+        assignedEmployeeId: { $ne: null },
+        assignmentExpiresAt: { $lte: now },
+      }).select("_id assignedEmployeeId");
+
+      for (const order of expiredAssignments) {
+        await handleAssignmentTimeout(order._id, order.assignedEmployeeId);
+      }
+
+      // 3. Assign confirmed orders that currently have no driver
       const unassigned = await Order.find({
         status: "pending",
         assignedEmployeeId: null,
@@ -332,9 +442,11 @@ function dispatcher(ioInstance) {
       });
 
       for (const order of unassigned) {
+        const triedIds = collectTriedIds(order);
         const employee = await findNextEligibleEmployee(
           ROLE_MAP[order.orderType],
-          []
+          triedIds,
+          order.restaurantId
         );
         if (employee) {
           await assignEmployee(order, employee);
@@ -355,6 +467,8 @@ module.exports = {
   declineOrder,
   syncDriverAvailability,
   countActiveOrders,
+  findNextEligibleEmployee,
+  haversineKm,
   MAX_ACTIVE_ORDERS_PER_DRIVER,
   ASSIGNMENT_TIMEOUT_MS,
 };
