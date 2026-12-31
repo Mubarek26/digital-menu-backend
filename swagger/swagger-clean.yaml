@@ -1309,3 +1309,245 @@ paths:
       responses:
         '200':
           description: OK
+
+  /order/{id}/decline:
+    post:
+      summary: Decline an assigned pending order and reassign immediately
+      description: Staff-only endpoint for a driver/waiter to decline a pending order currently assigned to them. Clears the 60s countdown, logs the reason, and immediately reassigns to the next eligible driver (or broadcasts a redacted summary if none remain).
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Order MongoDB _id
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  example: Too far away
+      responses:
+        '200':
+          description: Order declined and reassigned (or broadcast)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      reassigned:
+                        type: boolean
+                      nextDriverId:
+                        type: string
+                        nullable: true
+        '400':
+          description: Order is not pending or not assigned to this user
+        '401':
+          description: Not authenticated
+        '403':
+          description: Not authorized (staff only)
+        '404':
+          description: Order not found
+
+  /delivery/availability:
+    get:
+      summary: Get current driver availability and active order count
+      tags: [Delivery]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Driver availability retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [available, busy, offline, suspended]
+                      activeOrders:
+                        type: integer
+                        example: 0
+                      maxActiveOrders:
+                        type: integer
+                        example: 1
+        '401':
+          description: Not authenticated
+        '403':
+          description: Not authorized (staff only)
+
+    patch:
+      summary: Update current driver availability status
+      description: Switches driver status between available, offline, and busy. Blocks switching to available when suspended or when active orders are at the maximum limit.
+      tags: [Delivery]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [available, offline, busy]
+                  example: available
+      responses:
+        '200':
+          description: Availability updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    type: object
+                    properties:
+                      driverId:
+                        type: string
+                      status:
+                        type: string
+                        enum: [available, busy, offline]
+                      activeOrders:
+                        type: integer
+                      maxActiveOrders:
+                        type: integer
+        '400':
+          description: Invalid status or active order limit reached
+        '401':
+          description: Not authenticated
+        '403':
+          description: Not authorized or account suspended
+
+  /notifications/vapid-public-key:
+    get:
+      summary: Get VAPID public key for Web Push registration
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: VAPID public key status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  configured:
+                    type: boolean
+                  publicKey:
+                    type: string
+                    nullable: true
+        '401':
+          description: Not authenticated
+
+  /notifications/subscribe:
+    post:
+      summary: Save or update a Web Push subscription for the current user
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              properties:
+                endpoint:
+                  type: string
+                  example: https://fcm.googleapis.com/fcm/send/...
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  properties:
+                    p256dh:
+                      type: string
+                    auth:
+                      type: string
+      responses:
+        '201':
+          description: Push subscription saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+        '400':
+          description: Missing endpoint or keys
+        '401':
+          description: Not authenticated
+
+  /notifications/unsubscribe:
+    delete:
+      summary: Remove a Web Push subscription for the current user
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              properties:
+                endpoint:
+                  type: string
+      responses:
+        '200':
+          description: Unsubscribed from push notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  message:
+                    type: string
+                    example: Unsubscribed from push notifications
+        '400':
+          description: Missing subscription endpoint
+        '401':
+          description: Not authenticated
